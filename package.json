@@ -2,7 +2,7 @@
   "name": "doctor-outreach",
   "version": "1.0.0",
   "private": true,
-  "scripts": { "prestart": "node scripts/install-browser.cjs", "start": "node server.js", "dev": "node --watch server.js", "postinstall": "node scripts/install-browser.cjs" },
+  "scripts": { "start": "node server.js", "dev": "node --watch server.js", "postinstall": "node scripts/install-browser.cjs" },
   "dependencies": { "dotenv": "^16.6.1", "express": "^4.21.2", "qrcode": "^1.5.4", "whatsapp-web.js": "^1.34.6" },
   "engines": { "node": ">=20" }
 }

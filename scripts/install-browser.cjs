@@ -14,8 +14,12 @@ if (process.env.RENDER) {
     console.log(`Removing incomplete Chrome installation: ${installDir}`);
     fs.rmSync(installDir, { recursive: true, force: true });
   }
-  const cli = path.join(path.dirname(puppeteerEntry), 'node', 'cli.js');
-  const result = spawnSync(process.execPath, [cli, 'browsers', 'install', 'chrome'], { stdio: 'inherit', env: process.env });
-  if (result.error) throw result.error;
-  if (result.status !== 0) process.exit(result.status || 1);
+  if (!fs.existsSync(executable)) {
+    const cli = path.join(path.dirname(puppeteerEntry), 'node', 'cli.js');
+    const result = spawnSync(process.execPath, [cli, 'browsers', 'install', 'chrome'], { stdio: 'inherit', env: process.env });
+    if (result.error) throw result.error;
+    if (result.status !== 0) process.exit(result.status || 1);
+  }
+  if (!fs.existsSync(executable)) throw new Error(`Chrome installation completed but executable is missing: ${executable}`);
+  console.log(`Chrome ready: ${executable}`);
 }
