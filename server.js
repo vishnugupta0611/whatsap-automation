@@ -1,13 +1,7 @@
 require('dotenv').config();
-if (process.env.RENDER && !process.env.PUPPETEER_CACHE_DIR) process.env.PUPPETEER_CACHE_DIR = require('path').join(__dirname, '.cache', 'puppeteer');
-if (process.env.RENDER) {
-  const result = require('child_process').spawnSync(process.execPath, [require('path').join(__dirname, 'scripts', 'install-browser.cjs')], { stdio: 'inherit', env: process.env });
-  if (result.error) throw result.error;
-  if (result.status !== 0) process.exit(result.status || 1);
-}
 const express = require('express');
 const QRCode = require('qrcode');
-const { Client, LocalAuth } = require('whatsapp-web.js');
+const WhatsApp = require('./whatsapp');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -32,13 +26,7 @@ const normalizePhone = value => {
 };
 const clean = value => String(value || '').trim().slice(0, 300);
 const defaultMessage = 'Hi, we provide software solutions for doctors and clinics. If you are comfortable, could we schedule a short meeting to understand your challenges and see whether we can help? If you prefer no further messages, please reply STOP.';
-const localChrome = process.platform === 'win32' && fs.existsSync('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe')
-  ? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' : undefined;
-
-const client = new Client({
-  authStrategy: new LocalAuth({ dataPath: path.join(dataDir, '.wwebjs_auth') }),
-  puppeteer: { headless: true, executablePath: process.env.CHROME_PATH || localChrome, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] }
-});
+const client = new WhatsApp(dataDir);
 client.on('qr', async qr => { whatsapp = { state: 'scan_qr', qr: await QRCode.toDataURL(qr), error: null }; });
 client.on('authenticated', () => { whatsapp = { state: 'authenticating', qr: null, error: null }; });
 client.on('ready', () => { whatsapp = { state: 'ready', qr: null, error: null }; });
@@ -87,9 +75,11 @@ app.get('/api/chats', async (req, res) => {
   try { const chats = await client.getChats(); res.json(chats.sort((a,b) => (b.timestamp || 0) - (a.timestamp || 0)).slice(0, 100).map(c => ({ id: c.id._serialized, name: c.name, unread: c.unreadCount, last: c.lastMessage?.body || '', timestamp: c.timestamp }))); } catch (error) { res.status(500).json({ error: error.message }); }
 });
 app.get('/api/chats/:id/messages', async (req, res) => {
+  if (whatsapp.state !== 'ready') return res.status(409).json({ error: 'Connect WhatsApp to view conversations.' });
   try { const chat = await client.getChatById(req.params.id); const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 1000); const messages = await chat.fetchMessages({ limit }); res.json(messages.map(m => ({ id: m.id._serialized, body: m.body, fromMe: m.fromMe, timestamp: m.timestamp, type: m.type, hasMedia: m.hasMedia }))); } catch (error) { res.status(500).json({ error: error.message }); }
 });
 app.post('/api/chats/:id/messages', async (req, res) => {
+  if (whatsapp.state !== 'ready') return res.status(409).json({ error: 'Connect WhatsApp before sending messages.' });
   const body = String(req.body.message || '').trim().slice(0, 4000);
   if (!body) return res.status(400).json({ error: 'Write a message.' });
   try { await client.sendMessage(req.params.id, body); res.json({ success: true }); } catch (error) { res.status(500).json({ error: error.message }); }
