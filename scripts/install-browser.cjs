@@ -3,7 +3,6 @@
 if (process.env.RENDER) {
   const path = require('path');
   const fs = require('fs');
-  const { spawnSync } = require('child_process');
   process.env.PUPPETEER_CACHE_DIR ||= path.join(__dirname, '..', '.cache', 'puppeteer');
   console.log(`Ensuring Chrome is installed in ${process.env.PUPPETEER_CACHE_DIR}`);
   const puppeteerEntry = require.resolve('puppeteer', { paths: [path.dirname(require.resolve('whatsapp-web.js'))] });
@@ -14,12 +13,18 @@ if (process.env.RENDER) {
     console.log(`Removing incomplete Chrome installation: ${installDir}`);
     fs.rmSync(installDir, { recursive: true, force: true });
   }
-  if (!fs.existsSync(executable)) {
-    const cli = path.join(path.dirname(puppeteerEntry), 'node', 'cli.js');
-    const result = spawnSync(process.execPath, [cli, 'browsers', 'install', 'chrome'], { stdio: 'inherit', env: process.env });
-    if (result.error) throw result.error;
-    if (result.status !== 0) process.exit(result.status || 1);
+  async function ensureBrowser() {
+    if (!fs.existsSync(executable)) {
+      const browsersPath = require.resolve('@puppeteer/browsers', { paths: [path.dirname(puppeteerEntry)] });
+      const browsers = require(browsersPath);
+      const platform = browsers.detectBrowserPlatform();
+      const buildId = path.basename(installDir).slice(`${platform}-`.length);
+      if (!platform || !buildId || !path.basename(installDir).startsWith(`${platform}-`)) throw new Error(`Cannot determine Chrome version from ${installDir}`);
+      console.log(`Downloading Chrome ${buildId} for ${platform}...`);
+      await browsers.install({ browser: browsers.Browser.CHROME, buildId, platform, cacheDir: process.env.PUPPETEER_CACHE_DIR });
+    }
+    if (!fs.existsSync(executable)) throw new Error(`Chrome executable is missing after installation: ${executable}`);
+    console.log(`Chrome ready: ${executable}`);
   }
-  if (!fs.existsSync(executable)) throw new Error(`Chrome installation completed but executable is missing: ${executable}`);
-  console.log(`Chrome ready: ${executable}`);
+  ensureBrowser().catch(error => { console.error(error); process.exitCode = 1; });
 }

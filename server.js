@@ -1,6 +1,10 @@
 require('dotenv').config();
 if (process.env.RENDER && !process.env.PUPPETEER_CACHE_DIR) process.env.PUPPETEER_CACHE_DIR = require('path').join(__dirname, '.cache', 'puppeteer');
-if (process.env.RENDER) require('./scripts/install-browser.cjs');
+if (process.env.RENDER) {
+  const result = require('child_process').spawnSync(process.execPath, [require('path').join(__dirname, 'scripts', 'install-browser.cjs')], { stdio: 'inherit', env: process.env });
+  if (result.error) throw result.error;
+  if (result.status !== 0) process.exit(result.status || 1);
+}
 const express = require('express');
 const QRCode = require('qrcode');
 const { Client, LocalAuth } = require('whatsapp-web.js');
