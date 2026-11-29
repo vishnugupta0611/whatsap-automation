@@ -1,4 +1,5 @@
 require('dotenv').config();
+if (process.env.RENDER && !process.env.PUPPETEER_CACHE_DIR) process.env.PUPPETEER_CACHE_DIR = require('path').join(__dirname, '.cache', 'puppeteer');
 const express = require('express');
 const QRCode = require('qrcode');
 const { Client, LocalAuth } = require('whatsapp-web.js');
