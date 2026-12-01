@@ -150,18 +150,16 @@ app.post('/api/send-to-number', async (req, res) => {
   const message = typeof req.body.message === 'string' ? req.body.message.trim() : '';
   if (!phone) return res.status(400).json({ error: 'Provide a valid phone number.' });
   if (!message || message.length > 300) return res.status(400).json({ error: 'Message must be between 1 and 300 characters.' });
+  // Direct sends no longer require a CRM lead record.
   const lead = leads.find(item => item.phone === phone);
-  if (!lead) return res.status(403).json({ error: 'Recipient is not in the permission-verified leads list. Add the contact and record their opt-in first.' });
-  if (!lead.consent || lead.status === 'opted_out') return res.status(403).json({ error: 'Recipient has not opted in or has opted out. Sending is blocked.' });
+  if (lead?.status === 'opted_out') return res.status(403).json({ error: 'Recipient opted out.' });
+  if (lead && !lead.consent) return res.status(403).json({ error: 'Recipient has not opted in.' });
   sending = true;
   try {
     const number = await client.getNumberId(phone);
     if (!number) return res.status(404).json({ error: 'Number is not registered on WhatsApp.' });
     await client.sendMessage(number._serialized, message);
-    lead.status = 'sent';
-    lead.sentAt = new Date().toISOString();
-    lead.updatedAt = lead.sentAt;
-    save();
+    if (lead) { lead.status = 'sent'; lead.sentAt = new Date().toISOString(); lead.updatedAt = lead.sentAt; save(); }
     res.json({ success: true, phone, chat_id: number._serialized });
   } catch (error) {
     res.status(502).json({ error: error.message });
