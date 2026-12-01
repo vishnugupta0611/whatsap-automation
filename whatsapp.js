@@ -30,7 +30,24 @@ class WhatsApp extends EventEmitter {
     try {
     const baileys = await import('baileys'); this.baileys = baileys;
     const { state, saveCreds } = await baileys.useMultiFileAuthState(path.join(this.dataDir, 'baileys_auth'));
-    const sock = baileys.default({ auth: state, logger: pino({ level: process.env.WA_LOG_LEVEL || 'warn' }), browser: baileys.Browsers.ubuntu('Chrome'), syncFullHistory: true, markOnlineOnConnect: false }); this.socket = sock;
+    const override = process.env.WA_WEB_VERSION;
+    let version;
+    if (override) {
+      if (!/^\d+,\d+,\d+$/.test(override)) throw new Error('WA_WEB_VERSION must contain three comma-separated integers');
+      version = override.split(',').map(Number);
+    } else {
+      const fetchVersion = baileys.fetchLatestWaWebVersion || baileys.fetchLatestBaileysVersion;
+      if (fetchVersion) {
+        let timer;
+        try {
+          const result = await Promise.race([fetchVersion(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Version lookup timed out')), 10000); })]);
+          if (result.isLatest && Array.isArray(result.version) && result.version.length === 3 && result.version.every(Number.isSafeInteger)) version = result.version;
+        } catch (error) { console.warn('WA version lookup failed:', error.message); }
+        finally { clearTimeout(timer); }
+      }
+    }
+    console.info('WhatsApp protocol version:', version ? version.join('.') : 'bundled default', 'source:', override ? 'environment' : version ? 'lookup' : 'default');
+    const sock = baileys.default({ ...(version ? { version } : {}), auth: state, logger: pino({ level: process.env.WA_LOG_LEVEL || 'warn' }), browser: baileys.Browsers.ubuntu('Chrome'), syncFullHistory: true, markOnlineOnConnect: false }); this.socket = sock;
     sock.ev.on('creds.update', saveCreds);
     sock.ev.on('connection.update', update => {
       if (this.socket !== sock) return;
@@ -44,6 +61,10 @@ class WhatsApp extends EventEmitter {
         console.warn('WhatsApp disconnected:', code, error?.message);
         if ([reason.loggedOut, reason.badSession, reason.connectionReplaced, reason.forbidden, reason.multideviceMismatch].filter(v => v !== undefined).includes(code)) {
           this.emit('auth_failure', 'WhatsApp connection stopped (' + code + '). Check linked devices and authentication state before restarting.');
+          return;
+        }
+        if (code === 405) {
+          this.emit('auth_failure', 'WhatsApp rejected the connection (405). Check protocol version in logs and update Baileys if necessary.');
           return;
         }
         this.scheduleReconnect(code);
