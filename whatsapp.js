@@ -6,6 +6,7 @@ const pino = require('pino');
 class WhatsApp extends EventEmitter {
   constructor(dataDir) {
     super(); this.dataDir = dataDir; this.socket = null; this.chats = new Map(); this.messages = new Map();
+    this.retryTimer = null; this.attempts = 0; this.connecting = false; this.ready = false;
     this.storeFile = path.join(dataDir, 'chats.json');
     try { const stored = JSON.parse(fs.readFileSync(this.storeFile, 'utf8')); for (const c of stored.chats || []) this.chats.set(c.id, c); for (const [id, messages] of Object.entries(stored.messages || {})) this.messages.set(id, messages); } catch (error) { if (error.code !== 'ENOENT') console.error('Could not load chat history:', error.message); }
   }
@@ -24,23 +25,53 @@ class WhatsApp extends EventEmitter {
     if (!entry.fromMe) this.emit('message', { fromMe: false, from: id, body });
   }
   async initialize() {
+    if (this.connecting || this.socket) return;
+    this.connecting = true;
+    try {
     const baileys = await import('baileys'); this.baileys = baileys;
     const { state, saveCreds } = await baileys.useMultiFileAuthState(path.join(this.dataDir, 'baileys_auth'));
-    const sock = baileys.default({ auth: state, logger: pino({ level: 'silent' }), browser: baileys.Browsers.ubuntu('Chrome'), syncFullHistory: true, markOnlineOnConnect: false }); this.socket = sock;
+    const sock = baileys.default({ auth: state, logger: pino({ level: process.env.WA_LOG_LEVEL || 'warn' }), browser: baileys.Browsers.ubuntu('Chrome'), syncFullHistory: true, markOnlineOnConnect: false }); this.socket = sock;
     sock.ev.on('creds.update', saveCreds);
     sock.ev.on('connection.update', update => {
-      if (update.qr) this.emit('qr', update.qr);
-      if (update.connection === 'open') this.emit('ready');
-      if (update.connection === 'close') { const code = update.lastDisconnect?.error?.output?.statusCode; if (code === baileys.DisconnectReason.loggedOut) this.emit('auth_failure', 'WhatsApp logged out. A new QR login is required.'); else { this.emit('disconnected', 'Reconnecting'); setTimeout(() => this.initialize().catch(error => this.emit('auth_failure', error.message)), 3000); } }
+      if (this.socket !== sock) return;
+      if (update.qr) { this.attempts = 0; this.emit('qr', update.qr); }
+      if (update.connection === 'open') { this.ready = true; this.attempts = 0; this.emit('ready'); }
+      if (update.connection === 'close') {
+        this.ready = false; this.socket = null;
+        const error = update.lastDisconnect?.error;
+        const code = error?.output?.statusCode ?? error?.statusCode;
+        const reason = baileys.DisconnectReason;
+        console.warn('WhatsApp disconnected:', code, error?.message);
+        if ([reason.loggedOut, reason.badSession, reason.connectionReplaced, reason.forbidden, reason.multideviceMismatch].filter(v => v !== undefined).includes(code)) {
+          this.emit('auth_failure', 'WhatsApp connection stopped (' + code + '). Check linked devices and authentication state before restarting.');
+          return;
+        }
+        this.scheduleReconnect(code);
+      }
     });
     sock.ev.on('messaging-history.set', ({ chats, contacts, messages }) => { for (const c of chats || []) this.updateChat({ id: c.id, name: c.name, unread: c.unreadCount, timestamp: Number(c.conversationTimestamp || 0) }); for (const c of contacts || []) if (c.id && (c.name || c.notify)) this.updateChat({ id: c.id, name: c.name || c.notify }); for (const m of messages || []) this.addMessage(m); this.save(); this.emit('message_create'); });
     sock.ev.on('contacts.upsert', contacts => { for (const c of contacts) if (c.id && (c.name || c.notify)) this.updateChat({ id: c.id, name: c.name || c.notify }); this.save(); });
     sock.ev.on('chats.upsert', chats => { for (const c of chats) this.updateChat({ id: c.id, name: c.name, unread: c.unreadCount, timestamp: Number(c.conversationTimestamp || 0) }); this.save(); this.emit('message_create'); });
     sock.ev.on('messages.upsert', ({ messages }) => { for (const m of messages) this.addMessage(m); this.save(); this.emit('message_create'); });
+    } catch (error) {
+      this.socket = null; this.ready = false;
+      console.error('WhatsApp initialization failed:', error.message);
+      this.scheduleReconnect('initialization');
+    } finally { this.connecting = false; }
+  }
+  scheduleReconnect(code) {
+    if (this.retryTimer) return;
+    if (++this.attempts > 8) {
+      this.emit('auth_failure', 'Reconnect limit reached (' + (code ?? 'unknown') + '). Inspect server logs and restart.');
+      return;
+    }
+    const delay = Math.min(60000, 3000 * 2 ** (this.attempts - 1));
+    this.emit('disconnected', 'Reconnecting (' + (code ?? 'unknown') + ') in ' + delay / 1000 + 's; attempt ' + this.attempts);
+    this.retryTimer = setTimeout(() => { this.retryTimer = null; this.initialize().catch(error => this.emit('auth_failure', error.message)); }, delay);
   }
   async getChats() { return [...this.chats.values()].map(c => ({ id: { _serialized: c.id }, name: c.name, unreadCount: c.unread, timestamp: c.timestamp, lastMessage: { body: c.last } })); }
   async getChatById(id) { if (!this.chats.has(id)) throw new Error('Chat not found'); return { fetchMessages: async ({ limit }) => (this.messages.get(id) || []).slice(-limit).map(m => ({ ...m, id: { _serialized: m.id } })) }; }
-  async getNumberId(phone) { const [result] = await this.socket.onWhatsApp(phone); return result?.exists ? { _serialized: result.jid } : null; }
-  async sendMessage(id, text) { if (!this.socket) throw new Error('WhatsApp is not connected'); const message = await this.socket.sendMessage(id, { text }); if (message) { this.addMessage(message); this.save(); this.emit('message_create'); } }
+  async getNumberId(phone) { if (!this.ready || !this.socket) throw new Error('WhatsApp is not connected'); const [result] = await this.socket.onWhatsApp(phone); return result?.exists ? { _serialized: result.jid } : null; }
+  async sendMessage(id, text) { if (!this.ready || !this.socket) throw new Error('WhatsApp is not connected'); const message = await this.socket.sendMessage(id, { text }); if (message) { this.addMessage(message); this.save(); this.emit('message_create'); } }
 }
 module.exports = WhatsApp;
