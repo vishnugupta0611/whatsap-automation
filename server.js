@@ -142,6 +142,34 @@ app.patch('/api/leads/:id', (req, res) => {
   if (req.body.status === 'opted_out') lead.status = 'opted_out';
   lead.updatedAt = new Date().toISOString(); save(); res.json(lead);
 });
+// Single-recipient send for MCP clients. Never bypass permission or STOP status.
+app.post('/api/send-to-number', async (req, res) => {
+  if (sending) return res.status(409).json({ error: 'Another send is in progress.' });
+  if (whatsapp.state !== 'ready') return res.status(409).json({ error: 'Connect WhatsApp before sending messages.' });
+  const phone = normalizePhone(req.body.phone);
+  const message = typeof req.body.message === 'string' ? req.body.message.trim() : '';
+  if (!phone) return res.status(400).json({ error: 'Provide a valid phone number.' });
+  if (!message || message.length > 300) return res.status(400).json({ error: 'Message must be between 1 and 300 characters.' });
+  const lead = leads.find(item => item.phone === phone);
+  if (!lead) return res.status(403).json({ error: 'Recipient is not in the permission-verified leads list. Add the contact and record their opt-in first.' });
+  if (!lead.consent || lead.status === 'opted_out') return res.status(403).json({ error: 'Recipient has not opted in or has opted out. Sending is blocked.' });
+  sending = true;
+  try {
+    const number = await client.getNumberId(phone);
+    if (!number) return res.status(404).json({ error: 'Number is not registered on WhatsApp.' });
+    await client.sendMessage(number._serialized, message);
+    lead.status = 'sent';
+    lead.sentAt = new Date().toISOString();
+    lead.updatedAt = lead.sentAt;
+    save();
+    res.json({ success: true, phone, chat_id: number._serialized });
+  } catch (error) {
+    res.status(502).json({ error: error.message });
+  } finally {
+    sending = false;
+  }
+});
+
 app.post('/api/send', async (req, res) => {
   if (sending) return res.status(409).json({ error: 'Another send is in progress.' });
   if (whatsapp.state !== 'ready') return res.status(409).json({ error: 'Scan the QR and wait for WhatsApp to connect.' });
